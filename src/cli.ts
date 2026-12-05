@@ -13,10 +13,14 @@ function read(path: string): unknown {
   return JSON.parse(readFileSync(resolve(path), 'utf8'));
 }
 
-function loadAnalyzer(directory: string): Analyzer {
+function loadAnalyzer(directory: string, catalogPath: string = join(directory, 'catalog.json')): Analyzer {
   const glossary = parseGlossary(read(join(directory, 'glossary.json')));
-  const catalog = parseCatalog(read(join(directory, 'catalog.json')), glossary);
+  const catalog = parseCatalog(read(catalogPath), glossary);
   return new Analyzer(glossary, catalog);
+}
+
+function loadPromoAnalyzer(directory: string): Analyzer {
+  return loadAnalyzer(directory, join(directory, 'promo-catalog.json'));
 }
 
 interface Arguments {
@@ -67,7 +71,7 @@ function checked<T>(args: Arguments, operation: () => T): T {
 function help(): string {
   return [
     'market-lingo 多语种商品文案校对',
-    '通用参数: --corpus samples --state work/state.json',
+    '通用参数: --corpus samples --state work/state.json [--catalog 自定义商品目录JSON]',
     'analyze --input 样例或文案 JSON',
     'create --id 编号 --input 文案 JSON',
     'show --id 编号',
@@ -82,6 +86,7 @@ function help(): string {
     'export [--product 商品编号] [--format json|csv]',
     'recover-lock',
     'demo',
+    'condition-demo',
   ].join('\n');
 }
 
@@ -145,6 +150,53 @@ function demo(corpus: string): object {
   }
 }
 
+function conditionDemo(corpus: string): object {
+  const root = mkdtempSync(join(tmpdir(), 'market-lingo-cond-'));
+  try {
+    const analyzer = loadPromoAnalyzer(corpus);
+    const statePath = join(root, 'state.json');
+    const service = new Workflow(new Store(statePath), analyzer);
+    const broken = parseCaption(read(join(corpus, 'promo-bad.json')));
+    const corrected = parseCaption(read(join(corpus, 'promo-good.json')));
+    const created = service.create('promo-conditions', broken);
+    const badFindings = created.revision.report.findings;
+    assert.ok(badFindings.some(f => f.code === 'condition-missing' && f.related.includes('gift-box')));
+    assert.ok(badFindings.some(f => f.code === 'condition-changed' && f.related.includes('fast-shipping')));
+    const fp1 = created.revision.report.fingerprint;
+    service.requestReview('promo-conditions', 1, fp1);
+    assert.throws(
+      () => service.publish('promo-conditions', { version: 1, fingerprint: fp1, reviewer: '示例复核人' }),
+      (error: unknown) => error instanceof DomainError && error.code === 'UNRESOLVED_FINDINGS',
+    );
+    const revised = service.revise('promo-conditions', 1, corrected);
+    const fp2 = revised.revision.report.fingerprint;
+    const blocking = revised.revision.report.findings.filter(f => f.severity === 'blocking');
+    assert.deepEqual(blocking.map(f => f.code), []);
+    service.requestReview('promo-conditions', 2, fp2);
+    for (const finding of revised.revision.report.findings) {
+      assert.equal(finding.severity, 'warning');
+      service.acceptWarning('promo-conditions', {
+        version: 2, fingerprint: fp2, findingId: finding.id,
+        reviewer: '示例复核人', reason: '已核对条件边界与例外归属',
+      });
+    }
+    const publication = service.publish('promo-conditions', {
+      version: 2, fingerprint: fp2, reviewer: '示例复核人',
+    });
+    const view = reviewView(service.get('promo-conditions'));
+    return {
+      blockedCodes: badFindings.filter(f => f.code.startsWith('condition') || f.code.startsWith('exception'))
+        .map(f => ({ code: f.code, promise: f.related[0], message: f.message })),
+      revisedComparisons: view.promises.comparisons.map((row: any) => ({
+        promise: row.concept, condition: row.conditionStatus, exception: row.exclusionStatus,
+      })),
+      published: publication,
+    };
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
 export function run(raw: string[]): unknown {
   const args = parseArgs(raw);
   if (args.command === 'help') {
@@ -152,10 +204,14 @@ export function run(raw: string[]): unknown {
   }
   const corpus = take(args, 'corpus', 'samples');
   const state = take(args, 'state', 'work/state.json');
+  const catalogArg = take(args, 'catalog', '');
   if (args.command === 'demo') {
     return checked(args, () => demo(corpus));
   }
-  const analyzer = loadAnalyzer(corpus);
+  if (args.command === 'condition-demo') {
+    return checked(args, () => conditionDemo(corpus));
+  }
+  const analyzer = loadAnalyzer(corpus, catalogArg ? resolve(catalogArg) : undefined);
   if (args.command === 'analyze') {
     const input = take(args, 'input');
     return checked(args, () => analyzer.analyze(parseCaption(read(input))));

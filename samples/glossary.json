@@ -273,6 +273,47 @@
         }
       ],
       "incompatible": []
+    },
+    {
+      "id": "custom-spec",
+      "label": "定制规格",
+      "category": "property",
+      "required": false,
+      "phrases": [
+        {
+          "language": "zh",
+          "text": "定制规格"
+        },
+        {
+          "language": "zh",
+          "text": "定制款"
+        },
+        {
+          "language": "zh",
+          "text": "自定义规格"
+        },
+        {
+          "language": "en",
+          "text": "custom specs"
+        },
+        {
+          "language": "en",
+          "text": "custom specifications"
+        },
+        {
+          "language": "en",
+          "text": "custom models"
+        },
+        {
+          "language": "es",
+          "text": "especificaciones personalizadas"
+        },
+        {
+          "language": "es",
+          "text": "modelos personalizados"
+        }
+      ],
+      "incompatible": []
     }
   ]
 }

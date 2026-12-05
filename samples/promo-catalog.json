@@ -1,0 +1,50 @@
+[
+  {
+    "id": "promo-sock",
+    "title": "促销条件袜（礼盒与快速发货）",
+    "requiredConcepts": [
+      "cotton",
+      "sock",
+      "gift-box",
+      "fast-shipping"
+    ],
+    "allowedConcepts": [
+      "cotton",
+      "sock",
+      "winter",
+      "gift-box",
+      "fast-shipping",
+      "custom-spec"
+    ],
+    "quantities": [
+      {
+        "slot": "order-count",
+        "kind": "count",
+        "value": 10
+      }
+    ],
+    "promises": [
+      {
+        "id": "gift-threshold",
+        "concept": "gift-box",
+        "boundary": {
+          "kind": "count",
+          "operator": "gte",
+          "value": 10
+        }
+      },
+      {
+        "id": "shipping-threshold",
+        "concept": "fast-shipping",
+        "boundary": {
+          "kind": "count",
+          "operator": "gte",
+          "value": 20
+        },
+        "exclusions": [
+          "custom-spec"
+        ]
+      }
+    ]
+  }
+]

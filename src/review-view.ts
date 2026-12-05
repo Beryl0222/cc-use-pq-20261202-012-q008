@@ -1,10 +1,11 @@
 import {
   type CaptionDocument, type AnalysisReport, type SegmentAnalysis,
-  type Span, type Finding, type Quantity, type Publication,
+  type Span, type Finding, type Quantity, type Publication, type PromiseClaim,
   contains, compareSpans, fail,
 } from './model.js';
 import { excerpt } from './text.js';
 import { summarize } from './workflow.js';
+import { describeTree } from './conditions.js';
 
 export interface Highlight extends Span {
   text: string;
@@ -127,7 +128,41 @@ function quantityRows(report: AnalysisReport): {
   };
 }
 
+export interface PromiseClaimView {
+  id: string;
+  concept: string;
+  text: string;
+  start: number;
+  end: number;
+  conditionText: string;
+  conditionSpan: Span | null;
+  exclusions: { text: string; specText: string; specConcept: string | null; span: Span }[];
+  scope: PromiseClaim['scope'];
+  scopeReason: string | null;
+}
+
+function claimView(claim: PromiseClaim): PromiseClaimView {
+  return {
+    id: claim.id,
+    concept: claim.concept,
+    text: claim.mention.text,
+    start: claim.mention.start,
+    end: claim.mention.end,
+    conditionText: describeTree(claim.condition),
+    conditionSpan: claim.condition ? { ...claim.condition.span } : null,
+    exclusions: claim.exclusions.map(exclusion => ({
+      text: exclusion.text,
+      specText: exclusion.specText,
+      specConcept: exclusion.specConcept,
+      span: { start: exclusion.start, end: exclusion.end },
+    })),
+    scope: claim.scope,
+    scopeReason: claim.scopeReason,
+  };
+}
+
 export function reviewView(doc: CaptionDocument) {
+  const report = doc.revision.report;
   return {
     documentId: doc.id,
     version: doc.revision.version,
@@ -137,6 +172,15 @@ export function reviewView(doc: CaptionDocument) {
     pairs: pairs(doc),
     findings: doc.revision.report.findings.map(finding => findingDetail(doc, finding)),
     quantities: quantityRows(doc.revision.report),
+    promises: {
+      source: report.promises.source.claims.map(claimView),
+      target: report.promises.target.claims.map(claimView),
+      ambiguities: {
+        source: report.promises.source.ambiguities,
+        target: report.promises.target.ambiguities,
+      },
+      comparisons: report.conditionComparisons,
+    },
     summary: summarize(doc.revision),
   };
 }

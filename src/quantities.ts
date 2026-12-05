@@ -104,13 +104,84 @@ function numberValue(text: string, language: Language): number | null {
   return Number.isFinite(parsed) && parsed >= 0 && parsed <= 1e9 ? parsed : null;
 }
 
-interface Pattern {
-  unit: Unit;
-  expression: RegExp;
+/** 供条件解析复用的数值解析：支持中文数字与各语言小数/千分位格式。 */
+export function parseNumericValue(text: string, language: Language): number | null {
+  return numberValue(text, language);
+}
+
+export const numericPattern = /[0-9０-９]+(?:[.,，．][0-9０-９]+)*|[零〇一二两三四五六七八九十百千万]+/gu;
+
+export interface UnitMatch {
+  name: string;
+  kind: QuantityKind;
+  factor: number;
+  /** 实际匹配到的后缀原文（含前导空白）。 */
+  matched: string;
+  length: number;
+}
+
+/** 在数值之后的后缀中匹配单位，返回规范换算因子与匹配长度。 */
+export function matchUnitSuffix(suffix: string, language: Language): UnitMatch | null {
+  for (const { unit, expression } of patterns(language)) {
+    const found = suffix.match(expression);
+    if (found) {
+      return {
+        name: unit.name,
+        kind: unit.kind,
+        factor: unit.factor,
+        matched: found[0],
+        length: found[0].length,
+      };
+    }
+  }
+  return null;
+}
+
+export interface NearUnitMatch extends UnitMatch {
+  /** 单位在后缀中的起始位置（含前导空白偏移）。 */
+  index: number;
+}
+
+/**
+ * 后缀开头被门槛词隔开时（如 “10 or more pieces”），在限定窗口内寻找最近的单位。
+ * 词形按长度优先，避免短单位抢占。
+ */
+export function findUnitNear(suffix: string, language: Language, maxChars = 24): NearUnitMatch | null {
+  let best: NearUnitMatch | null = null;
+  for (const unit of units) {
+    for (const form of unit.forms[language]) {
+      const pattern = escape(form).replace(/ /g, '\\s+');
+      const re = new RegExp(
+        pattern + (language === 'zh' && /\p{Script=Han}$/u.test(form) ? '' : '(?![\\p{L}\\p{M}])'),
+        language === 'zh' ? 'u' : 'iu',
+      );
+      const found = suffix.match(re);
+      if (!found || found.index === undefined) {
+        continue;
+      }
+      if (found.index > maxChars) {
+        continue;
+      }
+      const candidate: NearUnitMatch = {
+        name: unit.name, kind: unit.kind, factor: unit.factor,
+        matched: found[0], length: found[0].length, index: found.index,
+      };
+      if (!best || found[0].length > best.length ||
+          (found[0].length === best.length && found.index < best.index)) {
+        best = candidate;
+      }
+    }
+  }
+  return best;
 }
 
 function escape(pattern: string): string {
   return pattern.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+interface Pattern {
+  unit: Unit;
+  expression: RegExp;
 }
 
 const patternCache = new Map<Language, Pattern[]>();
@@ -135,7 +206,7 @@ function patterns(language: Language): Pattern[] {
   return compiled;
 }
 
-const numeric = /[0-9０-９]+(?:[.,，．][0-9０-９]+)*|[零〇一二两三四五六七八九十百千万]+/gu;
+const numeric = numericPattern;
 
 export function quantities(sentence: Sentence, language: Language): Quantity[] {
   const text = sentence.text;
@@ -153,22 +224,42 @@ export function quantities(sentence: Sentence, language: Language): Quantity[] {
     }
     const suffix = text.slice(index + match[0].length);
     const possible = patterns(language);
+    let direct: { unit: Unit; matchedLength: number } | null = null;
     for (const { unit, expression } of possible) {
       const found = suffix.match(expression);
       if (!found) {
         continue;
       }
-      const end = index + match[0].length + found[0].length;
+      direct = { unit, matchedLength: found[0].length };
+      break;
+    }
+    if (direct) {
+      const end = index + match[0].length + direct.matchedLength;
       result.push({
         start: sentence.start + index,
         end: sentence.start + end,
         text: text.slice(index, end),
-        kind: unit.kind,
-        unit: unit.name,
+        kind: direct.unit.kind,
+        unit: direct.unit.name,
         value,
-        normalized: value * unit.factor,
+        normalized: value * direct.unit.factor,
       });
-      break;
+      continue;
+    }
+    // 门槛词可能隔在数值与单位之间（“20 or more pieces”“20 件或以上”中单位紧贴，
+    // 已由直接匹配处理；这里覆盖英文/西语的“数值 + 门槛词 + 单位”）。
+    const near = findUnitNear(suffix, language);
+    if (near) {
+      const end = index + match[0].length + near.index + near.length;
+      result.push({
+        start: sentence.start + index,
+        end: sentence.start + end,
+        text: text.slice(index, end),
+        kind: near.kind,
+        unit: near.name,
+        value,
+        normalized: value * near.factor,
+      });
     }
   }
   return result;

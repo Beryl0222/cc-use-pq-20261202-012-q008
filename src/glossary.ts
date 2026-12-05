@@ -2,8 +2,9 @@ import {
   type Concept, type Glossary, type CatalogEntry, type ExpectedQuantity,
   type Caption, type Language, type QuantityKind, type Token, type Sentence,
   type TermAnalysis, type Mention, type TermAmbiguity,
+  type CatalogPromiseRule, type BoundaryOperator, type BoundaryConstraint,
   asArray, asBoolean, asId, asLanguage, asPositive, asRecord, asText,
-  checkUnique, compareSpans, fail,
+  checkUnique, compareSpans, fail, boundaryOperators,
 } from './model.js';
 import { phraseKeys } from './text.js';
 
@@ -80,6 +81,50 @@ function parseQuantity(value: unknown): ExpectedQuantity {
   };
 }
 
+function parseBoundary(value: unknown): BoundaryConstraint {
+  const raw = asRecord(value, '条件数量边界');
+  const kind = raw.kind as QuantityKind;
+  if (!quantityKinds.includes(kind)) {
+    fail('INVALID_CATALOG', '条件边界的数量类别不受支持');
+  }
+  const operator = raw.operator as BoundaryOperator;
+  if (!boundaryOperators.includes(operator)) {
+    fail('INVALID_CATALOG', '条件边界算子不受支持（gte/gt/lte/lt/eq）');
+  }
+  return { kind, operator, value: asPositive(raw.value, '条件边界的规范值') };
+}
+
+function parsePromiseRule(value: unknown, knownConcepts: Set<string>, allowed: Set<string>): CatalogPromiseRule {
+  const raw = asRecord(value, '条件承诺登记');
+  const id = asId(raw.id, '条件承诺编号');
+  const concept = asId(raw.concept, '条件承诺锚点概念');
+  if (!knownConcepts.has(concept)) {
+    fail('INVALID_CATALOG', '条件承诺引用未登记的术语: ' + concept);
+  }
+  if (!allowed.has(concept)) {
+    fail('INVALID_CATALOG', '条件承诺锚点应属于商品可表达术语: ' + concept);
+  }
+  const rule: CatalogPromiseRule = { id, concept };
+  if (raw.required !== undefined) {
+    rule.required = asBoolean(raw.required, '条件承诺是否必须出现');
+  }
+  const boundaryRaw = raw.boundary ?? raw.threshold;
+  if (boundaryRaw !== undefined) {
+    rule.boundary = parseBoundary(boundaryRaw);
+  }
+  if (raw.logic !== undefined) {
+    if (raw.logic !== 'and' && raw.logic !== 'or') {
+      fail('INVALID_CATALOG', '条件组合逻辑只支持 and 或 or');
+    }
+    rule.logic = raw.logic;
+  }
+  if (raw.exclusions !== undefined) {
+    rule.exclusions = asArray(raw.exclusions, '规格例外登记').map(item => asText(item, '规格例外', 120));
+    checkUnique(rule.exclusions, item => item, '规格例外');
+  }
+  return rule;
+}
+
 export function parseCatalog(value: unknown, glossary: Glossary): CatalogEntry[] {
   const known = new Set(glossary.concepts.map(c => c.id));
   const entries = asArray(value, '商品目录').map(item => {
@@ -96,12 +141,18 @@ export function parseCatalog(value: unknown, glossary: Glossary): CatalogEntry[]
     }
     const quantities = asArray(raw.quantities, '数量约束').map(parseQuantity);
     checkUnique(quantities, q => q.slot, '数量约束名称');
+    const allowedSet = new Set(allowedConcepts);
+    const promises = raw.promises === undefined
+      ? []
+      : asArray(raw.promises, '条件承诺登记').map(item => parsePromiseRule(item, known, allowedSet));
+    checkUnique(promises, rule => rule.id, '条件承诺编号');
     return {
       id: asId(raw.id, '商品编号'),
       title: asText(raw.title, '商品标题', 200),
       requiredConcepts,
       allowedConcepts,
       quantities,
+      promises,
     };
   });
   checkUnique(entries, item => item.id, '商品编号');
